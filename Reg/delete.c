@@ -17,6 +17,7 @@
  */
 
 #include "reg.h"
+#include <strsafe.h>
 
 static BOOL op_delete_key = TRUE;
 
@@ -33,6 +34,109 @@ static void output_error(LONG rc)
     {
         output_message(STRING_ACCESS_DENIED);
     }
+}
+
+/*
+* Recursively deletes a registry key and all its subkeys/values.
+*/
+BOOL RegDelnodeRecurse(HKEY hKeyRoot, const WCHAR *lpSubKey)
+{
+    HKEY hKey;
+    LONG lResult;
+    DWORD dwSize;
+    WCHAR szSubKeyName[MAX_SUBKEY_LEN];
+    FILETIME ftWrite;
+    WCHAR szFullSubKey[MAX_PATH];
+    HRESULT hr;
+
+    output_string(L"Deleting key: %1\n", lpSubKey);
+    // Open the key to enumerate subkeys
+    lResult = RegOpenKeyExW(hKeyRoot, lpSubKey, 0, KEY_READ | KEY_WRITE, &hKey);
+    if (lResult != ERROR_SUCCESS) {
+        return (lResult == ERROR_FILE_NOT_FOUND);
+    }
+
+    // Enumerate subkeys and delete them recursively
+    while (TRUE) {
+        dwSize = ARRAY_SIZE(szSubKeyName);
+        lResult = RegEnumKeyExW(hKey, 0, szSubKeyName, &dwSize, NULL, NULL, NULL, &ftWrite);
+        if (lResult != ERROR_SUCCESS) {
+            break;
+        }
+
+        // Build full subkey path
+        hr = StringCchCopyW(szFullSubKey, ARRAY_SIZE(szFullSubKey), lpSubKey);
+        if (FAILED(hr)) {
+            RegCloseKey(hKey);
+            return FALSE;
+        }
+
+        hr = StringCchCatW(szFullSubKey, ARRAY_SIZE(szFullSubKey), L"\\");
+        if (FAILED(hr)) {
+            RegCloseKey(hKey);
+            return FALSE;
+        }
+
+        hr = StringCchCatW(szFullSubKey, ARRAY_SIZE(szFullSubKey), szSubKeyName);
+        if (FAILED(hr)) {
+            RegCloseKey(hKey);
+            return FALSE;
+        }
+
+        if (!RegDelnodeRecurse(hKeyRoot, szFullSubKey)) {
+            RegCloseKey(hKey);
+            return FALSE;
+        }
+    }
+
+    // Delete all values in the key before deleting the key itself
+    while (TRUE) {
+        WCHAR szValueName[256];
+        DWORD dwValueNameSize = ARRAY_SIZE(szValueName);
+        
+        lResult = RegEnumValueW(hKey, 0, szValueName, &dwValueNameSize, NULL, NULL, NULL, NULL);
+        if (lResult != ERROR_SUCCESS) {
+            break; // No more values
+        }
+        
+        lResult = RegDeleteValueW(hKey, szValueName);
+        if (lResult != ERROR_SUCCESS) {
+            output_string(L"Failed to delete value %1 in key %2\n", szValueName, lpSubKey);
+            RegCloseKey(hKey);
+            return FALSE;
+        }
+        else
+        {
+            output_string(L"Deleted value: %1 in key: %2\n", szValueName, lpSubKey);
+        }
+    }
+
+    RegCloseKey(hKey);
+
+    lResult = RegDeleteKeyW(hKeyRoot, lpSubKey);
+    if (lResult == ERROR_SUCCESS) {
+        output_string(L"Successfully deleted key: %1\n", lpSubKey);
+        return TRUE;
+    }
+    else
+    {
+        if (lResult == ERROR_ACCESS_DENIED)
+        {
+            output_message(STRING_ACCESS_DENIED);
+        }
+        else if (lResult == ERROR_FILE_NOT_FOUND)
+        {
+            output_message(STRING_KEY_NONEXIST);
+        }
+ 
+        output_string(L"Failed to delete key: %1\n", lpSubKey);
+        return FALSE;
+    }
+}
+
+BOOL RegDelnode(HKEY hKeyRoot, const WCHAR *lpSubKey)
+{
+    return RegDelnodeRecurse(hKeyRoot, lpSubKey);
 }
 
 static int run_delete(HKEY root, WCHAR *path, REGSAM sam, WCHAR *key_name, WCHAR *value_name,
@@ -68,17 +172,14 @@ static int run_delete(HKEY root, WCHAR *path, REGSAM sam, WCHAR *key_name, WCHAR
     /* Delete registry key if no /v* option is given */
     if (!value_name && !value_empty && !value_all)
     {
-        // if ((rc = RegDeleteTreeW(hkey, NULL)))
-        // {
-        //     RegCloseKey(hkey);
-        //     output_error(rc);
-        //     return 1;
-        // }
-
-        // RegDeleteKeyW(hkey, L"");
-        RegCloseKey(hkey);
-
-        // output_message(STRING_SUCCESS);
+        if (!RegDelnode(root, path))
+        {
+            RegCloseKey(hkey);
+            output_string(L"Failed to delete key %s", key_name);
+            output_error(ERROR_ACCESS_DENIED);
+            return 1;
+        }
+        output_message(STRING_SUCCESS);
         return 0;
     }
 

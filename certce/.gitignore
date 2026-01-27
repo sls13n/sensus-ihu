@@ -1,0 +1,62 @@
+# Visual Studio build artifacts
+
+# Intermediate build files
+*.obj
+*.pch
+*.pdb
+*.idb
+*.ilk
+*.res
+*.log
+*.manifest
+*.sbr
+*.bsc
+*.dep
+*.tlb
+*.tli
+*.tlh
+
+# Build logs
+BuildLog.htm
+*.lastbuildstate
+
+# IntelliSense and browsing databases
+*.ncb
+*.sdf
+*.opensdf
+*.suo
+ipch/
+
+# User-specific files
+*.user
+*.aps
+
+# Visual Studio temporary files
+*.cache
+*.tmp
+
+# Keep the built executables
+!*.exe
+
+# Debug/Release directories - ignore all except .exe files
+Toradex_CE700 (ARMv4I)/Debug/*.obj
+Toradex_CE700 (ARMv4I)/Debug/*.pch
+Toradex_CE700 (ARMv4I)/Debug/*.pdb
+Toradex_CE700 (ARMv4I)/Debug/*.idb
+Toradex_CE700 (ARMv4I)/Debug/*.ilk
+Toradex_CE700 (ARMv4I)/Debug/BuildLog.htm
+Toradex_CE700 (ARMv4I)/Debug/vc*.pdb
+Toradex_CE700 (ARMv4I)/Debug/vc*.idb
+
+Toradex_CE700 (ARMv4I)/Release/*.obj
+Toradex_CE700 (ARMv4I)/Release/*.pch
+Toradex_CE700 (ARMv4I)/Release/*.pdb
+Toradex_CE700 (ARMv4I)/Release/*.idb
+Toradex_CE700 (ARMv4I)/Release/*.ilk
+Toradex_CE700 (ARMv4I)/Release/BuildLog.htm
+Toradex_CE700 (ARMv4I)/Release/vc*.pdb
+Toradex_CE700 (ARMv4I)/Release/vc*.idb
+
+# Backup files
+*.bak
+*~

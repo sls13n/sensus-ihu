@@ -489,6 +489,7 @@ int CmdShow(CommandOptions* options)
     
     PCCERT_CONTEXT certContext = NULL;
     HCERTSTORE hStore = NULL;
+    const WCHAR* foundStoreName = NULL;
     
     BYTE thumbprintBytes[20];
     DWORD thumbprintLen = 0;
@@ -514,6 +515,8 @@ int CmdShow(CommandOptions* options)
                 if (!certContext) {
                     CertCloseStore(hStore, 0);
                     hStore = NULL;
+                } else {
+                    foundStoreName = storeNames[st];
                 }
             }
         }
@@ -524,22 +527,54 @@ int CmdShow(CommandOptions* options)
         return 1;
     }
     
+    // Verify certificate context
+    if (!certContext->pCertInfo) {
+        CertFreeCertificateContext(certContext);
+        if (hStore) CertCloseStore(hStore, 0);
+        PrintError(L"Invalid certificate context.");
+        return 1;
+    }
+    
     // Display certificate details
     WCHAR subject[256], issuer[256], thumbprint[64], serialNumber[128];
+    subject[0] = L'\0';
+    issuer[0] = L'\0';
+    thumbprint[0] = L'\0';
+    serialNumber[0] = L'\0';
+    
     GetCertProperty(certContext, 0, subject, 256);
     GetCertProperty(certContext, CERT_NAME_ISSUER_FLAG, issuer, 256);
     GetCertThumbprint(certContext, thumbprint, 64);
-    BytesToHex(certContext->pCertInfo->SerialNumber.pbData,
-               certContext->pCertInfo->SerialNumber.cbData, serialNumber, 128);
+    
+    if (certContext->pCertInfo->SerialNumber.pbData && certContext->pCertInfo->SerialNumber.cbData > 0) {
+        BytesToHex(certContext->pCertInfo->SerialNumber.pbData,
+                   certContext->pCertInfo->SerialNumber.cbData, serialNumber, 128);
+    } else {
+        wcscpy(serialNumber, L"N/A");
+    }
     
     SYSTEMTIME stNotBefore, stNotAfter;
+    ZeroMemory(&stNotBefore, sizeof(SYSTEMTIME));
+    ZeroMemory(&stNotAfter, sizeof(SYSTEMTIME));
     FileTimeToSystemTime(&certContext->pCertInfo->NotBefore, &stNotBefore);
     FileTimeToSystemTime(&certContext->pCertInfo->NotAfter, &stNotAfter);
     
+    // Check for private key - skip for ROOT/CA stores to avoid crashes
+    BOOL hasPrivateKey = FALSE;
     DWORD keySpec = 0;
-    BOOL hasPrivateKey = CryptAcquireCertificatePrivateKey(
-        certContext, CRYPT_ACQUIRE_CACHE_FLAG | CRYPT_ACQUIRE_COMPARE_KEY_FLAG,
-        NULL, NULL, &keySpec, NULL);
+    if (foundStoreName && 
+        _wcsicmp(foundStoreName, L"ROOT") != 0 && 
+        _wcsicmp(foundStoreName, L"CA") != 0) {
+        HCRYPTPROV_OR_NCRYPT_KEY_HANDLE hKey = 0;
+        BOOL mustFree = FALSE;
+        hasPrivateKey = CryptAcquireCertificatePrivateKey(
+            certContext, 
+            CRYPT_ACQUIRE_CACHE_FLAG | CRYPT_ACQUIRE_COMPARE_KEY_FLAG | CRYPT_ACQUIRE_SILENT_FLAG,
+            NULL, &hKey, &keySpec, &mustFree);
+        if (hasPrivateKey && mustFree && hKey) {
+            CryptReleaseContext(hKey, 0);
+        }
+    }
     
     wprintf(L"\nCertificate Details:\n");
     wprintf(L"===================\n\n");
@@ -659,6 +694,7 @@ int CmdExport(CommandOptions* options)
     
     PCCERT_CONTEXT certContext = NULL;
     HCERTSTORE hStore = NULL;
+    const WCHAR* foundStoreName = NULL;
     
     BYTE thumbprintBytes[20];
     DWORD thumbprintLen = 0;
@@ -683,6 +719,8 @@ int CmdExport(CommandOptions* options)
                 if (!certContext) {
                     CertCloseStore(hStore, 0);
                     hStore = NULL;
+                } else {
+                    foundStoreName = storeNames[st];
                 }
             }
         }
@@ -713,35 +751,42 @@ int CmdExport(CommandOptions* options)
         return 1;
     }
     
-    // If certificate has private key, set the property
+    // If certificate has private key, set the property - skip for ROOT/CA stores
     DWORD keySpec = 0;
     HCRYPTPROV hProv = 0;
     BOOL freeProvider = FALSE;
-    if (CryptAcquireCertificatePrivateKey(certContext, 
-                                          CRYPT_ACQUIRE_CACHE_FLAG | CRYPT_ACQUIRE_COMPARE_KEY_FLAG,
-                                          NULL, &hProv, &keySpec, &freeProvider)) {
-        CRYPT_KEY_PROV_INFO keyProvInfo;
-        ZeroMemory(&keyProvInfo, sizeof(keyProvInfo));
-        
-        DWORD provInfoLen = 0;
-        if (CertGetCertificateContextProperty(certContext, CERT_KEY_PROV_INFO_PROP_ID,
-                                              NULL, &provInfoLen)) {
-            BYTE* provInfoData = (BYTE*)malloc(provInfoLen);
-            if (provInfoData) {
-                if (CertGetCertificateContextProperty(certContext, CERT_KEY_PROV_INFO_PROP_ID,
-                                                      provInfoData, &provInfoLen)) {
-                    CertSetCertificateContextProperty(exportCert, CERT_KEY_PROV_INFO_PROP_ID,
-                                                      0, provInfoData);
+    BOOL hasPrivateKey = FALSE;
+    
+    if (foundStoreName && 
+        _wcsicmp(foundStoreName, L"ROOT") != 0 && 
+        _wcsicmp(foundStoreName, L"CA") != 0) {
+        hasPrivateKey = CryptAcquireCertificatePrivateKey(certContext, 
+                                              CRYPT_ACQUIRE_CACHE_FLAG | CRYPT_ACQUIRE_COMPARE_KEY_FLAG | CRYPT_ACQUIRE_SILENT_FLAG,
+                                              NULL, &hProv, &keySpec, &freeProvider);
+        if (hasPrivateKey) {
+            CRYPT_KEY_PROV_INFO keyProvInfo;
+            ZeroMemory(&keyProvInfo, sizeof(keyProvInfo));
+            
+            DWORD provInfoLen = 0;
+            if (CertGetCertificateContextProperty(certContext, CERT_KEY_PROV_INFO_PROP_ID,
+                                                  NULL, &provInfoLen)) {
+                BYTE* provInfoData = (BYTE*)malloc(provInfoLen);
+                if (provInfoData) {
+                    if (CertGetCertificateContextProperty(certContext, CERT_KEY_PROV_INFO_PROP_ID,
+                                                          provInfoData, &provInfoLen)) {
+                        CertSetCertificateContextProperty(exportCert, CERT_KEY_PROV_INFO_PROP_ID,
+                                                          0, provInfoData);
+                    }
+                    free(provInfoData);
                 }
-                free(provInfoData);
             }
+            
+            if (freeProvider && hProv) {
+                CryptReleaseContext(hProv, 0);
+            }
+            
+            wprintf(L"Certificate has private key - will be included in export.\n");
         }
-        
-        if (freeProvider && hProv) {
-            CryptReleaseContext(hProv, 0);
-        }
-        
-        wprintf(L"Certificate has private key - will be included in export.\n");
     }
     
     // Build and add certificate chain if requested

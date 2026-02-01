@@ -115,7 +115,7 @@ void PrintHelp()
     wprintf(L"  stores                        - List available certificate stores\n");
     wprintf(L"  list [options]                - List certificates\n");
     wprintf(L"  show <thumbprint>             - Display certificate details\n");
-    wprintf(L"  import <pfxfile> [options]    - Import PFX certificate\n");
+    wprintf(L"  import <file> [options]       - Import PFX/CRT/CER certificate\n");
     wprintf(L"  export <thumbprint> [options] - Export certificate to PFX\n");
     wprintf(L"  delete <thumbprint> [options] - Delete certificate from store\n\n");
     wprintf(L"Options for 'list':\n");
@@ -127,8 +127,8 @@ void PrintHelp()
     wprintf(L"Options for 'import':\n");
     wprintf(L"  -store <name>                 - Target store (default: MY)\n");
     wprintf(L"  -location <loc>               - CURRENT_USER or LOCAL_MACHINE\n");
-    wprintf(L"  -password <pwd>               - PFX password\n");
-    wprintf(L"  -exportable                   - Mark private key as exportable\n\n");
+    wprintf(L"  -password <pwd>               - PFX password (PFX files only)\n");
+    wprintf(L"  -exportable                   - Mark private key as exportable (PFX only)\n\n");
     wprintf(L"Options for 'export':\n");
     wprintf(L"  -output <file>                - Output file path\n");
     wprintf(L"  -password <pwd>               - Password for exported PFX\n");
@@ -143,6 +143,8 @@ void PrintHelp()
     wprintf(L"  certce.exe list -subject Contoso -valid\n");
     wprintf(L"  certce.exe show 1A2B3C4D5E6F...\n");
     wprintf(L"  certce.exe import mycert.pfx -password secret123 -exportable\n");
+    wprintf(L"  certce.exe import server.crt -store ROOT -location LOCAL_MACHINE\n");
+    wprintf(L"  certce.exe import mycert.cer -store CA\n");
     wprintf(L"  certce.exe export 1A2B3C4D... -output backup.pfx -password newpass\n");
     wprintf(L"  certce.exe delete 1A2B3C4D... -store MY\n\n");
 }
@@ -599,89 +601,267 @@ int CmdShow(CommandOptions* options)
     return 0;
 }
 
-// Import PFX command
-int CmdImport(CommandOptions* options)
+// Base64 decoding table
+static const BYTE base64DecodeTable[256] = {
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255, 62,255,255,255, 63,
+     52, 53, 54, 55, 56, 57, 58, 59, 60, 61,255,255,255,  0,255,255,
+    255,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
+     15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,255,255,255,255,255,
+    255, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+     41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+    255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255
+};
+
+// Decode Base64 string
+BOOL DecodeBase64(const char* input, DWORD inputLen, BYTE** output, DWORD* outputLen)
 {
-    // Read PFX file
-    HANDLE hFile = CreateFile(options->pfxFile, GENERIC_READ, FILE_SHARE_READ,
-                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        PrintError(L"Failed to open PFX file.");
-        return 1;
+    // Calculate output length
+    DWORD padding = 0;
+    if (inputLen >= 2) {
+        if (input[inputLen - 1] == '=') padding++;
+        if (input[inputLen - 2] == '=') padding++;
     }
     
-    DWORD fileSize = GetFileSize(hFile, NULL);
-    BYTE* pfxData = (BYTE*)malloc(fileSize);
-    if (!pfxData) {
-        CloseHandle(hFile);
-        PrintError(L"Memory allocation failed.");
-        return 1;
-    }
+    *outputLen = (inputLen / 4) * 3 - padding;
+    *output = (BYTE*)malloc(*outputLen);
+    if (!*output) return FALSE;
     
-    DWORD bytesRead;
-    if (!ReadFile(hFile, pfxData, fileSize, &bytesRead, NULL)) {
-        free(pfxData);
-        CloseHandle(hFile);
-        PrintError(L"Failed to read PFX file.");
-        return 1;
-    }
-    CloseHandle(hFile);
+    DWORD outIdx = 0;
+    BYTE block[4];
+    int blockIdx = 0;
     
-    // Import PFX
-    CRYPT_DATA_BLOB pfxBlob;
-    pfxBlob.cbData = fileSize;
-    pfxBlob.pbData = pfxData;
-    
-    DWORD flags = CRYPT_USER_KEYSET;
-    if (options->exportable) {
-        flags |= CRYPT_EXPORTABLE;
-    }
-    if (options->storeLocation == CERT_SYSTEM_STORE_LOCAL_MACHINE) {
-        flags = CRYPT_MACHINE_KEYSET;
-        if (options->exportable) {
-            flags |= CRYPT_EXPORTABLE;
+    for (DWORD i = 0; i < inputLen; i++) {
+        BYTE c = input[i];
+        
+        // Skip whitespace and newlines
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') break;
+        
+        BYTE val = base64DecodeTable[c];
+        if (val == 255) continue; // Invalid character
+        
+        block[blockIdx++] = val;
+        
+        if (blockIdx == 4) {
+            (*output)[outIdx++] = (block[0] << 2) | (block[1] >> 4);
+            if (outIdx < *outputLen) (*output)[outIdx++] = (block[1] << 4) | (block[2] >> 2);
+            if (outIdx < *outputLen) (*output)[outIdx++] = (block[2] << 6) | block[3];
+            blockIdx = 0;
         }
     }
     
-    HCERTSTORE hPfxStore = PFXImportCertStore(&pfxBlob, options->password, flags);
-    free(pfxData);
+    *outputLen = outIdx;
+    return TRUE;
+}
+
+// Detect certificate file format
+BOOL IsPFXFile(const WCHAR* filename)
+{
+    // Check file extension
+    const WCHAR* ext = wcsrchr(filename, L'.');
+    if (ext) {
+        if (_wcsicmp(ext, L".pfx") == 0 || _wcsicmp(ext, L".p12") == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+// Import certificate from CRT/CER file (DER or PEM encoded)
+int ImportCertFile(const WCHAR* filename, HCERTSTORE hTargetStore)
+{
+    // Read certificate file
+    HANDLE hFile = CreateFile(filename, GENERIC_READ, FILE_SHARE_READ,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        PrintError(L"Failed to open certificate file.");
+        return 0;
+    }
     
-    if (!hPfxStore) {
-        PrintError(L"Failed to import PFX. Check password and file format.");
+    DWORD fileSize = GetFileSize(hFile, NULL);
+    BYTE* certData = (BYTE*)malloc(fileSize + 1);
+    if (!certData) {
+        CloseHandle(hFile);
+        PrintError(L"Memory allocation failed.");
+        return 0;
+    }
+    
+    DWORD bytesRead;
+    if (!ReadFile(hFile, certData, fileSize, &bytesRead, NULL)) {
+        free(certData);
+        CloseHandle(hFile);
+        PrintError(L"Failed to read certificate file.");
+        return 0;
+    }
+    CloseHandle(hFile);
+    certData[fileSize] = 0;
+    
+    PCCERT_CONTEXT certContext = NULL;
+    
+    // Try to decode as DER first
+    certContext = CertCreateCertificateContext(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                                               certData, fileSize);
+    
+    // If DER failed, try PEM (Base64)
+    if (!certContext) {
+        // Look for PEM headers
+        char* beginMarker = strstr((char*)certData, "-----BEGIN CERTIFICATE-----");
+        char* endMarker = strstr((char*)certData, "-----END CERTIFICATE-----");
+        
+        if (beginMarker && endMarker) {
+            // Extract Base64 content
+            char* base64Start = beginMarker + strlen("-----BEGIN CERTIFICATE-----");
+            DWORD base64Len = endMarker - base64Start;
+            
+            BYTE* decodedData = NULL;
+            DWORD decodedSize = 0;
+            
+            if (DecodeBase64(base64Start, base64Len, &decodedData, &decodedSize)) {
+                certContext = CertCreateCertificateContext(
+                    X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                    decodedData, decodedSize);
+                free(decodedData);
+            }
+        }
+    }
+    
+    free(certData);
+    
+    if (!certContext) {
+        PrintError(L"Failed to parse certificate. File may be corrupted or in unsupported format.");
+        return 0;
+    }
+    
+    // Add certificate to store
+    if (CertAddCertificateContextToStore(hTargetStore, certContext,
+                                         CERT_STORE_ADD_REPLACE_EXISTING, NULL)) {
+        WCHAR subject[256], thumbprint[64];
+        GetCertProperty(certContext, 0, subject, 256);
+        GetCertThumbprint(certContext, thumbprint, 64);
+        wprintf(L"Imported: %s\n", subject);
+        wprintf(L"Thumbprint: %s\n\n", thumbprint);
+        
+        CertFreeCertificateContext(certContext);
         return 1;
     }
     
+    CertFreeCertificateContext(certContext);
+    PrintError(L"Failed to add certificate to store.");
+    return 0;
+}
+
+// Import PFX/CRT/CER command
+int CmdImport(CommandOptions* options)
+{
     // Open target store
     HCERTSTORE hTargetStore = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, NULL,
                                             options->storeLocation, options->storeName);
     if (!hTargetStore) {
-        CertCloseStore(hPfxStore, 0);
         PrintError(L"Failed to open target certificate store.");
         return 1;
     }
     
-    // Import all certificates from PFX to target store
-    PCCERT_CONTEXT certContext = NULL;
     int importedCount = 0;
     
-    while ((certContext = CertEnumCertificatesInStore(hPfxStore, certContext)) != NULL) {
-        if (CertAddCertificateContextToStore(hTargetStore, certContext,
-                                             CERT_STORE_ADD_REPLACE_EXISTING, NULL)) {
-            WCHAR subject[256], thumbprint[64];
-            GetCertProperty(certContext, 0, subject, 256);
-            GetCertThumbprint(certContext, thumbprint, 64);
-            wprintf(L"Imported: %s\n", subject);
-            wprintf(L"Thumbprint: %s\n\n", thumbprint);
-            importedCount++;
+    // Determine file type and import accordingly
+    if (IsPFXFile(options->pfxFile)) {
+        // Import PFX file
+        wprintf(L"Importing PFX file...\n");
+        
+        // Read PFX file
+        HANDLE hFile = CreateFile(options->pfxFile, GENERIC_READ, FILE_SHARE_READ,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            CertCloseStore(hTargetStore, 0);
+            PrintError(L"Failed to open PFX file.");
+            return 1;
         }
+        
+        DWORD fileSize = GetFileSize(hFile, NULL);
+        BYTE* pfxData = (BYTE*)malloc(fileSize);
+        if (!pfxData) {
+            CloseHandle(hFile);
+            CertCloseStore(hTargetStore, 0);
+            PrintError(L"Memory allocation failed.");
+            return 1;
+        }
+        
+        DWORD bytesRead;
+        if (!ReadFile(hFile, pfxData, fileSize, &bytesRead, NULL)) {
+            free(pfxData);
+            CloseHandle(hFile);
+            CertCloseStore(hTargetStore, 0);
+            PrintError(L"Failed to read PFX file.");
+            return 1;
+        }
+        CloseHandle(hFile);
+        
+        // Import PFX
+        CRYPT_DATA_BLOB pfxBlob;
+        pfxBlob.cbData = fileSize;
+        pfxBlob.pbData = pfxData;
+        
+        DWORD flags = CRYPT_USER_KEYSET;
+        if (options->exportable) {
+            flags |= CRYPT_EXPORTABLE;
+        }
+        if (options->storeLocation == CERT_SYSTEM_STORE_LOCAL_MACHINE) {
+            flags = CRYPT_MACHINE_KEYSET;
+            if (options->exportable) {
+                flags |= CRYPT_EXPORTABLE;
+            }
+        }
+        
+        HCERTSTORE hPfxStore = PFXImportCertStore(&pfxBlob, options->password, flags);
+        free(pfxData);
+        
+        if (!hPfxStore) {
+            CertCloseStore(hTargetStore, 0);
+            PrintError(L"Failed to import PFX. Check password and file format.");
+            return 1;
+        }
+        
+        // Import all certificates from PFX to target store
+        PCCERT_CONTEXT certContext = NULL;
+        
+        while ((certContext = CertEnumCertificatesInStore(hPfxStore, certContext)) != NULL) {
+            if (CertAddCertificateContextToStore(hTargetStore, certContext,
+                                                 CERT_STORE_ADD_REPLACE_EXISTING, NULL)) {
+                WCHAR subject[256], thumbprint[64];
+                GetCertProperty(certContext, 0, subject, 256);
+                GetCertThumbprint(certContext, thumbprint, 64);
+                wprintf(L"Imported: %s\n", subject);
+                wprintf(L"Thumbprint: %s\n\n", thumbprint);
+                importedCount++;
+            }
+        }
+        
+        CertCloseStore(hPfxStore, 0);
+    } else {
+        // Import CRT/CER file
+        wprintf(L"Importing CRT/CER file...\n");
+        importedCount = ImportCertFile(options->pfxFile, hTargetStore);
     }
     
-    wprintf(L"Successfully imported %d certificate(s) to store '%s'\n", 
-            importedCount, options->storeName);
+    if (importedCount > 0) {
+        wprintf(L"Successfully imported %d certificate(s) to store '%s'\n", 
+                importedCount, options->storeName);
+    } else {
+        CertCloseStore(hTargetStore, 0);
+        PrintError(L"No certificates were imported.");
+        return 1;
+    }
     
-    CertCloseStore(hPfxStore, 0);
     CertCloseStore(hTargetStore, 0);
-    
     return 0;
 }
 

@@ -29,7 +29,7 @@ int ReadConfigFileLineByLine(_TCHAR* filePath, _TCHAR (*lines)[MAX_LINE_LENGTH])
 	FILE *file = _tfopen(filePath, _T("r"));
 
 	if (file == NULL) {
-        _tprintf(_T("Error opening file"));
+        return 0;
     }
 
 	while (lineCount < MAX_LINES && _fgetts(lines[lineCount], MAX_LINE_LENGTH, file) != NULL) {
@@ -61,8 +61,31 @@ void StartProcess(_TCHAR* process, _TCHAR* args) {
 
 int _tmain(int argc, _TCHAR* argv[])
 {
-	// _TCHAR configPath[] = _T("\\HDD3\\run.txt"); 
-	_TCHAR configPath[] = _T("\\UH10\\run.txt");  
+	const _TCHAR* fallbackPath = _T("\\UH10\\run.txt");
+	_TCHAR configPath[MAX_PATH];
+
+	// Build candidate path: same directory as the running executable + "run.txt"
+	_TCHAR exePath[MAX_PATH] = _T("");
+	GetModuleFileName(NULL, exePath, MAX_PATH);
+	_TCHAR* lastSlash = _tcsrchr(exePath, _T('\\'));
+	if (lastSlash != NULL) {
+		*(lastSlash + 1) = _T('\0');              // keep trailing backslash
+		_tcscpy(configPath, exePath);
+		_tcscat(configPath, _T("run.txt"));
+	} else {
+		_tcscpy(configPath, _T("run.txt"));
+	}
+
+	// Try the candidate path; fall back to \UH10\run.txt if not found
+	FILE* probe = _tfopen(configPath, _T("r"));
+	if (probe != NULL) {
+		fclose(probe);
+		_tprintf(_T("Config: %s\n"), configPath);
+	} else {
+		_tcscpy(configPath, fallbackPath);
+		_tprintf(_T("Config: %s (fallback)\n"), configPath);
+	}
+
 	_TCHAR commandsToRun[MAX_LINES][MAX_LINE_LENGTH];
 
 	int commandCount = ReadConfigFileLineByLine(configPath, commandsToRun);

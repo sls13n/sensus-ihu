@@ -25,6 +25,7 @@
 #define POC_TIMEOUT_MS       120000UL
 #define POC_SUCCESS_FRAMES   3
 #define MAX_FRAME_BYTES      (2UL * 1024UL * 1024UL)
+#define MIN_SAVED_FRAME_BYTES 4096UL
 
 typedef unsigned char u8;
 typedef unsigned long u32;
@@ -138,6 +139,7 @@ typedef struct IpAdapterInfo {
 } IpAdapterInfo;
 
 static HANDLE g_log_file = INVALID_HANDLE_VALUE;
+static HANDLE g_h264_stream_file = INVALID_HANDLE_VALUE;
 static HMODULE g_adapter_dll;
 static HMODULE g_client_dll;
 static HMODULE g_nstandard_dll;
@@ -150,6 +152,7 @@ static volatile LONG g_h264_callbacks;
 static volatile LONG g_exiting;
 static volatile LONG g_connect_timeout;
 static DWORD g_start_tick;
+static int g_capture_only_ui_stream;
 
 static DiPOAdapterTerminateFn g_adapter_terminate;
 static DiPOAdapterStream3Fn g_adapter_ui_stream;
@@ -409,6 +412,13 @@ static int frame_is_plausible(const u8 *data, u32 length, const FrameStats *s)
     return 1;
 }
 
+static int frame_is_save_candidate(u32 length, const FrameStats *s)
+{
+    if (length < MIN_SAVED_FRAME_BYTES) return 0;
+    if (!s->valid_avcc || !s->have_slice) return 0;
+    return 1;
+}
+
 static int write_avcc_as_annexb(HANDLE file, const u8 *data, u32 length)
 {
     static const u8 start_code[4] = {0x00, 0x00, 0x00, 0x01};
@@ -482,7 +492,14 @@ static int capture_h264_frame(void *handle, void *context, const u8 *data,
              stats.have_idr, plausible, stats.min_byte, stats.max_byte,
              stats.zero_count, stats.ff_count, stats.transitions);
 
-    if (plausible) {
+    if (plausible && g_h264_stream_file != INVALID_HANDLE_VALUE) {
+        if (!write_avcc_as_annexb(g_h264_stream_file, data, length)) {
+            log_line("WARN: failed writing capture stream cb=%ld gle=%lu",
+                     cb_index, GetLastError());
+        }
+    }
+
+    if (plausible && frame_is_save_candidate(length, &stats)) {
         save_index = g_saved_frames;
         if (save_index < POC_SUCCESS_FRAMES) {
             if (InterlockedCompareExchange(&g_saved_frames, save_index + 1, save_index) == save_index) {
@@ -492,7 +509,7 @@ static int capture_h264_frame(void *handle, void *context, const u8 *data,
         }
     }
 
-    if (g_original_h264_cb != NULL) {
+    if (g_original_h264_cb != NULL && !g_capture_only_ui_stream) {
         result = g_original_h264_cb(handle, context, data, length, pts_low, pts_high);
         if (result != 0) {
             log_line("WARN: original H264 callback returned %d", result);
@@ -521,6 +538,17 @@ static int ui_stream_callback(void *handle, void *context, u32 state)
 {
     int result = 0;
     log_line("ui stream cb handle=%p ctx=%p state=%lu", handle, context, state);
+
+    if (g_capture_only_ui_stream) {
+        if (state == 3 && g_dipo_force_keyframe != NULL) {
+            result = g_dipo_force_keyframe(handle);
+            log_line("capture-only ui stream state=3 force_keyframe result=%d", result);
+            return 0;
+        }
+        log_line("capture-only ui stream accepting state=%lu without DiPOAdapterUIStream", state);
+        return 0;
+    }
+
     if (g_adapter_ui_stream != NULL) {
         result = g_adapter_ui_stream(handle, context, state);
         log_line("DiPOAdapterUIStream returned %d for state=%lu", result, state);
@@ -1145,6 +1173,9 @@ static int initialize_log(void)
     g_log_file = CreateFileW(L"\\Temp\\carplay_poc\\poc.log", GENERIC_WRITE,
                              FILE_SHARE_READ, NULL, CREATE_ALWAYS,
                              FILE_ATTRIBUTE_NORMAL, NULL);
+    g_h264_stream_file = CreateFileW(L"\\Temp\\carplay_poc\\capture.annexb.h264",
+                                     GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                     CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     return g_log_file != INVALID_HANDLE_VALUE;
 }
 
@@ -1172,6 +1203,7 @@ int main(void)
     int enable_ipi_probe;
     int enable_ipi_endpoint_probe;
     int enable_hmi_startup_probe;
+    int enable_capture_only_ui_stream;
     int result = 1;
     int err;
 
@@ -1183,9 +1215,12 @@ int main(void)
     enable_ipi_probe = command_line_has_flag(L"--ipi-probe");
     enable_ipi_endpoint_probe = command_line_has_flag(L"--ipi-endpoint-probe");
     enable_hmi_startup_probe = command_line_has_flag(L"--hmi-startup-probe");
+    enable_capture_only_ui_stream = command_line_has_flag(L"--capture-only-ui-stream");
+    g_capture_only_ui_stream = enable_capture_only_ui_stream;
     log_line("direct IPILib probe %s", enable_ipi_probe ? "enabled" : "disabled");
     log_line("DiPO-like IPI endpoint probe %s", enable_ipi_endpoint_probe ? "enabled" : "disabled");
     log_line("HMI startup CarPlay probe %s", enable_hmi_startup_probe ? "enabled" : "disabled");
+    log_line("capture-only UI stream %s", enable_capture_only_ui_stream ? "enabled" : "disabled");
 
     if (!load_libraries()) {
         log_line("ERROR: failed to load libraries/exports");
@@ -1308,6 +1343,10 @@ cleanup:
     if (g_log_file != INVALID_HANDLE_VALUE) {
         CloseHandle(g_log_file);
         g_log_file = INVALID_HANDLE_VALUE;
+    }
+    if (g_h264_stream_file != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_h264_stream_file);
+        g_h264_stream_file = INVALID_HANDLE_VALUE;
     }
     return result;
 }

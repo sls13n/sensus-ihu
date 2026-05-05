@@ -23,6 +23,7 @@ tmp="$3"
 
 files=(
   /Temp/carplay_poc/poc.log
+  /Temp/carplay_poc/capture.annexb.h264
   /Temp/carplay_poc/frame_00.avcc.h264
   /Temp/carplay_poc/frame_00.annexb.h264
   /Temp/carplay_poc/frame_01.avcc.h264

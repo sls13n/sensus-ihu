@@ -53,6 +53,7 @@ Device output path:
 
 ```text
 \Temp\carplay_poc\poc.log
+\Temp\carplay_poc\capture.annexb.h264
 \Temp\carplay_poc\frame_00.avcc.h264
 \Temp\carplay_poc\frame_00.annexb.h264
 ...
@@ -67,10 +68,15 @@ Success means:
 - The callback table at `handle + 0x40` is patched.
 - `dipo_hmi_notify(handle, 0)` returns `0`.
 - H264 callbacks arrive with plausible AVCC NAL framing.
-- At least one saved frame contains SPS/PPS/IDR or other plausible video NALs.
+- At least three saved access units are larger than 4096 bytes, contain slice
+  NALs, and have non-blank byte statistics.
+- `capture.annexb.h264` decodes on a desktop decoder; startup may include one
+  black frame, but later decoded frames must have nonzero variance and many
+  colors.
 
-The saved files are encoded H264 access units, not BMP screenshots. Use the
-Annex B files with a desktop decoder to inspect actual pixels.
+The saved `frame_*.h264` files are encoded H264 access units, not BMP
+screenshots. Use `capture.annexb.h264` with a desktop decoder to inspect
+actual pixels.
 
 ## Current Runtime Notes
 
@@ -141,6 +147,25 @@ Latest confirmed safe runtime:
   The remaining failure is downstream video handling: the PoC received UI stream
   callbacks, but `DiPOAdapterUIStream` returned `1` for state `0`, the screen
   thread exited, and no H264 callbacks were captured (`saved_frames=0`).
+- Binary Ninja evidence confirmed `DiPOAdapterUIStream` state `0` is the
+  external NVideoPlayer setup path: it calls
+  `DiPOVideoPlayer_StreamSetup()`, which constructs `NVideoPlayerSystem` and
+  calls `LoadFile(4, ...)`, then waits up to 3000 ms for a load-success status.
+  This is not required for console capture. `DipoClient.dll` only requires the
+  UI-stream callback to return `0`; if it returns nonzero,
+  `ScreenStream_CreateCallback` aborts screen creation with `0xffffe5d4`.
+- Capture mode is now available with `--capture-only-ui-stream`. In that mode,
+  UI stream states `0`, `1`, and `2` return success without entering
+  `DiPOAdapterUIStream`, and the patched H264 callback writes both individual
+  large access units and a continuous Annex-B stream.
+- Runtime result with
+  `--ipi-endpoint-probe --hmi-startup-probe --ipi-probe --capture-only-ui-stream`:
+  the device did not crash, the process exited with result `0`, and the log
+  ended with `saved_frames=3 callbacks=110`. The fetched artifacts included
+  `capture.annexb.h264` (~1.1 MB) plus three 4.5-8.8 KB access units. Desktop
+  decode identified an H264 High-profile 800x600 stream. The first decoded
+  frame was black startup; later decoded frames were real images with thousands
+  of colors (`frame_02`: 14,175 colors; `frame_03`: 29,033 colors).
 - Binary Ninja evidence from loaded `CommManager.exe`, `NDeviceLib.dll`,
   `NEventWatcher.exe`, and `CPManager.dll`: `SetUpService(0x23, "FNCMVA1")`
   is received by CommManager and routed into its `DM_CarPlay` state machine,
@@ -171,6 +196,18 @@ Run the original-DiPO-style HMI startup request probe:
 
 ```
 RUN_TIMEOUT=150 DEVICE_EXE='/SD2/APL/dipo-carplay-poc.exe --ipi-endpoint-probe --hmi-startup-probe --ipi-probe' ./scripts/run-via-telnet.sh
+```
+
+Run the video-capture PoC path:
+
+```
+RUN_TIMEOUT=150 DEVICE_EXE='/SD2/APL/dipo-carplay-poc.exe --ipi-endpoint-probe --hmi-startup-probe --ipi-probe --capture-only-ui-stream' ./scripts/run-via-telnet.sh
+```
+
+Attach serial while running device-side tests:
+
+```
+ssh -tt 192.168.10.127 'picocom /dev/serial0 -b 460800 --imap lfcrlf'
 ```
 
 ```sh

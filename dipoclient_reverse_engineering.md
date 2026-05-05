@@ -1475,6 +1475,47 @@ uint8_t nal_type = (length >= 5 && nal_len <= length - 4) ? (data[4] & 0x1f) : 0
 
 This approach is high-confidence for a PoC because it patches a confirmed heap callback pointer and preserves the adapter's existing MFi/audio/video machinery. The main risk is ABI drift if a different `DipoClient.dll` build changes the handle layout. For the analyzed build, the offsets are confirmed. If using another build, re-check `dipo_initialize` for the callback-table allocation, copy size, and `handle + 0x40` assignment before relying on these offsets.
 
+## Capture-Only UI Stream Evidence
+
+Confirmed with Binary Ninja:
+
+- `DiPOAdapter.dll!DiPOAdapterImpl_UIStream` at `0x10002a84` handles state `0`
+  by calling `DiPOVideoPlayer_StreamSetup()`, then waits on an event for up to
+  `0xbb8` ms. If the NVideoPlayer load status is not successful, it returns
+  `1`.
+- `DiPOAdapter.dll!DiPOVideoPlayer_StreamSetup` at `0x100043d0` constructs
+  `NVideoPlayerSystem`, fills a small width/height/type parameter block from
+  the adapter singleton, and calls `NVideoPlayerSystem::LoadFile(4, &params)`.
+- `DiPOAdapter.dll!DiPOVideoPlayer_StreamStarted` at `0x10004594` only calls
+  `NVideoPlayerSystem::Play(0)`.
+- `DipoClient.dll!ScreenStream_CreateCallback` calls callback slot `+0x0c` with
+  state `0`; if the callback returns nonzero, it returns `0xffffe5d4` and the
+  screen stream is not created.
+- `DipoClient.dll!ScreenStream_StartCallback` similarly calls slot `+0x0c`
+  with state `1` and requires a zero result.
+- `DipoClient.dll!ScreenStream_ProcessH264Frame` invokes callback slot `+0x10`
+  at `0x1007bc18` after the UI-stream callbacks have accepted setup/start.
+
+Conclusion: for a console-only capture PoC, `DiPOAdapterUIStream` does not need
+to be called for UI-stream state `0` or `1`. That adapter path is for external
+player/resource-manager playback. Returning `0` lets `DipoClient.dll` continue
+to the H264 callback path, where the PoC can capture encoded screen data
+directly.
+
+Runtime evidence:
+
+- With the normal adapter UI-stream callback, state `0` returned `1`, the screen
+  thread exited, and there were no H264 callbacks.
+- With `--capture-only-ui-stream`, state `0` and `1` returned `0` without
+  `DiPOAdapterUIStream`, the screen receiver continued, and the PoC captured
+  H264 callbacks.
+- Latest run: `saved_frames=3 callbacks=110`, `capture.annexb.h264` was about
+  `1.1 MB`, and a desktop decoder recognized `Video: h264 (High), yuvj420p,
+  800x600`.
+- Decoded pixel validation showed the first frame was a black startup frame, but
+  subsequent frames were real images: one decoded frame had 14,175 colors and
+  another had 29,033 colors, with nonzero RGB standard deviation.
+
 ## Pseudocode
 
 ```c

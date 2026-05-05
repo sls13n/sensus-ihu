@@ -43,6 +43,35 @@ valid-looking H264 access units.
 The telnet command uses a forward-slash path (`/SD2/APL/...`) because Pocket
 CMD strips backslashes from direct command input.
 
+## Display Arguments
+
+If no display arguments are provided, the PoC uses Volvo/CarPlay video-area
+defaults:
+
+```text
+display width: 748
+display height: 480
+display physical width: 134
+display physical height: 86
+```
+
+Override them with:
+
+```text
+--display-width <pixels>            alias: --display-w
+--display-height <pixels>           alias: --display-h
+--display-physical-width <mm>       alias: --physical-w
+--display-physical-height <mm>      alias: --physical-h
+```
+
+Binary Ninja evidence shows `DiPOAdapter.dll` does not expose a distinct player
+resolution. `DiPOAdapterImpl_SetPlatformInfo` copies display width/height into
+the adapter singleton, and `DiPOVideoPlayer_StreamSetup` passes those same
+values to `NVideoPlayerSystem::LoadFile(4, ...)`. For convenience,
+`--player-width` and `--player-height` are accepted as aliases when no display
+width/height was provided; if they differ from display size, the PoC logs a
+warning and uses the display values.
+
 ## Fetch Output
 
 ```sh
@@ -202,6 +231,12 @@ Run the video-capture PoC path:
 
 ```
 RUN_TIMEOUT=150 DEVICE_EXE='/SD2/APL/dipo-carplay-poc.exe --ipi-endpoint-probe --hmi-startup-probe --ipi-probe --capture-only-ui-stream' ./scripts/run-via-telnet.sh
+```
+
+Run video capture with explicit display parameters:
+
+```
+RUN_TIMEOUT=150 DEVICE_EXE='/SD2/APL/dipo-carplay-poc.exe --ipi-endpoint-probe --hmi-startup-probe --ipi-probe --capture-only-ui-stream --display-width 748 --display-height 480 --display-physical-width 134 --display-physical-height 86' ./scripts/run-via-telnet.sh
 ```
 
 Attach serial while running device-side tests:

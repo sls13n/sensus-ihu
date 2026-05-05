@@ -26,6 +26,10 @@
 #define POC_SUCCESS_FRAMES   3
 #define MAX_FRAME_BYTES      (2UL * 1024UL * 1024UL)
 #define MIN_SAVED_FRAME_BYTES 4096UL
+#define DEFAULT_DISPLAY_WIDTH 748UL
+#define DEFAULT_DISPLAY_HEIGHT 480UL
+#define DEFAULT_DISPLAY_PHYSICAL_WIDTH 134UL
+#define DEFAULT_DISPLAY_PHYSICAL_HEIGHT 86UL
 
 typedef unsigned char u8;
 typedef unsigned long u32;
@@ -198,10 +202,16 @@ static const char g_hardware[] = "1.0.00";
 static const char g_oem_icon_label[] = "CarPlay";
 static const char *g_bluetooth_ids[1] = { g_device_id };
 
+static u32 g_display_width = DEFAULT_DISPLAY_WIDTH;
+static u32 g_display_height = DEFAULT_DISPLAY_HEIGHT;
+static u32 g_display_physical_width = DEFAULT_DISPLAY_PHYSICAL_WIDTH;
+static u32 g_display_physical_height = DEFAULT_DISPLAY_PHYSICAL_HEIGHT;
 static u32 g_audio_formats[96];
 static u32 g_audio_latencies[96];
 static u32 g_resource_table[16];
 static u32 g_app_state_table[16];
+
+static void log_line(const char *fmt, ...);
 
 static int command_line_has_flag(const WCHAR *flag)
 {
@@ -211,6 +221,127 @@ static int command_line_has_flag(const WCHAR *flag)
         return 0;
     }
     return wcsstr(cmd, flag) != NULL;
+}
+
+static int parse_decimal_u32(const WCHAR *p, u32 *out)
+{
+    u32 value = 0;
+    int digits = 0;
+
+    if (p == NULL || out == NULL) {
+        return 0;
+    }
+
+    while (*p == L' ' || *p == L'\t' || *p == L'=' || *p == L':') {
+        p++;
+    }
+
+    while (*p >= L'0' && *p <= L'9') {
+        u32 digit = (u32)(*p - L'0');
+        if (value > 0xffffffffUL / 10UL) {
+            return 0;
+        }
+        value = value * 10UL + digit;
+        digits++;
+        p++;
+    }
+
+    if (digits == 0) {
+        return 0;
+    }
+
+    *out = value;
+    return 1;
+}
+
+static int command_line_get_u32_optional(const WCHAR *flag, u32 *out)
+{
+    const WCHAR *cmd = GetCommandLineW();
+    size_t flag_len;
+    const WCHAR *p;
+
+    if (cmd == NULL || flag == NULL || out == NULL) {
+        return 0;
+    }
+
+    flag_len = wcslen(flag);
+    p = cmd;
+    while ((p = wcsstr(p, flag)) != NULL) {
+        WCHAR next = p[flag_len];
+        if (next == L'=' || next == L':' || next == L' ' ||
+            next == L'\t' || next == L'\0') {
+            return parse_decimal_u32(p + flag_len, out);
+        }
+        p += flag_len;
+    }
+
+    return 0;
+}
+
+static int command_line_get_u32_any(const WCHAR *flag_a, const WCHAR *flag_b,
+                                    u32 *out)
+{
+    return command_line_get_u32_optional(flag_a, out) ||
+           command_line_get_u32_optional(flag_b, out);
+}
+
+static void apply_command_line_display_options(void)
+{
+    u32 value;
+    u32 player_width = 0;
+    u32 player_height = 0;
+    int have_display_width;
+    int have_display_height;
+    int have_player_width;
+    int have_player_height;
+
+    g_display_width = DEFAULT_DISPLAY_WIDTH;
+    g_display_height = DEFAULT_DISPLAY_HEIGHT;
+    g_display_physical_width = DEFAULT_DISPLAY_PHYSICAL_WIDTH;
+    g_display_physical_height = DEFAULT_DISPLAY_PHYSICAL_HEIGHT;
+
+    have_display_width = command_line_get_u32_any(L"--display-width", L"--display-w", &value);
+    if (have_display_width && value >= 320UL && value <= 4096UL) {
+        g_display_width = value;
+    }
+
+    have_display_height = command_line_get_u32_any(L"--display-height", L"--display-h", &value);
+    if (have_display_height && value >= 240UL && value <= 2160UL) {
+        g_display_height = value;
+    }
+
+    if (command_line_get_u32_any(L"--display-physical-width", L"--physical-w", &value) &&
+        value >= 10UL && value <= 1000UL) {
+        g_display_physical_width = value;
+    }
+
+    if (command_line_get_u32_any(L"--display-physical-height", L"--physical-h", &value) &&
+        value >= 10UL && value <= 1000UL) {
+        g_display_physical_height = value;
+    }
+
+    have_player_width = command_line_get_u32_optional(L"--player-width", &player_width);
+    have_player_height = command_line_get_u32_optional(L"--player-height", &player_height);
+    if (have_player_width && !have_display_width &&
+        player_width >= 320UL && player_width <= 4096UL) {
+        g_display_width = player_width;
+    }
+    if (have_player_height && !have_display_height &&
+        player_height >= 240UL && player_height <= 2160UL) {
+        g_display_height = player_height;
+    }
+    if (have_player_width && player_width != g_display_width) {
+        log_line("WARN: --player-width=%lu differs from display width=%lu; DiPOAdapter player setup uses display width",
+                 player_width, g_display_width);
+    }
+    if (have_player_height && player_height != g_display_height) {
+        log_line("WARN: --player-height=%lu differs from display height=%lu; DiPOAdapter player setup uses display height",
+                 player_height, g_display_height);
+    }
+
+    log_line("display params width=%lu height=%lu physical_width=%lu physical_height=%lu",
+             g_display_width, g_display_height,
+             g_display_physical_width, g_display_physical_height);
 }
 
 static const u8 g_hid_consumer_buttons_desc[] = {
@@ -699,10 +830,10 @@ static void init_platform(AdapterPlatformInfo *platform)
     platform->word[0x10] = (u32)g_resource_table;
     platform->word[0x11] = 2;
     platform->word[0x12] = 0;
-    platform->word[0x13] = 800;
-    platform->word[0x14] = 600;
-    platform->word[0x15] = 158;
-    platform->word[0x16] = 118;
+    platform->word[0x13] = g_display_width;
+    platform->word[0x14] = g_display_height;
+    platform->word[0x15] = g_display_physical_width;
+    platform->word[0x16] = g_display_physical_height;
     platform->word[0x17] = 8;
     platform->word[0x18] = 60;
     platform->word[0x19] = 0;
@@ -1210,6 +1341,7 @@ int main(void)
     g_start_tick = GetTickCount();
     initialize_log();
     CreateThread(NULL, 0, watchdog_thread, (void *)(DWORD_PTR)(POC_TIMEOUT_MS + 10000UL), 0, NULL);
+    apply_command_line_display_options();
     log_line("dipo-carplay-poc start timeout_ms=%lu target_frames=%d",
              POC_TIMEOUT_MS, POC_SUCCESS_FRAMES);
     enable_ipi_probe = command_line_has_flag(L"--ipi-probe");

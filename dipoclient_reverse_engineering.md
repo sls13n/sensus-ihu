@@ -1486,6 +1486,12 @@ Confirmed with Binary Ninja:
 - `DiPOAdapter.dll!DiPOVideoPlayer_StreamSetup` at `0x100043d0` constructs
   `NVideoPlayerSystem`, fills a small width/height/type parameter block from
   the adapter singleton, and calls `NVideoPlayerSystem::LoadFile(4, &params)`.
+- `DiPOAdapter.dll!DiPOAdapterImpl_SetPlatformInfo` at `0x10001d08` copies
+  platform words `0x13/0x14` into both client platform display width/height
+  fields and the adapter singleton used by `DiPOVideoPlayer_StreamSetup`.
+  No separate player-resolution field or exported setter was found in
+  `DiPOAdapter.dll`; the player setup follows the advertised display
+  width/height.
 - `DiPOAdapter.dll!DiPOVideoPlayer_StreamStarted` at `0x10004594` only calls
   `NVideoPlayerSystem::Play(0)`.
 - `DipoClient.dll!ScreenStream_CreateCallback` calls callback slot `+0x0c` with

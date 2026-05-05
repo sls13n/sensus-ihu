@@ -1,0 +1,20 @@
+.DS_Store
+.dipo-upload-state
+.venv/
+
+# Extracted firmware / device filesystem dumps are large source artifacts,
+# not project source.
+extracted/
+
+# Local build outputs
+*/build/
+*.o
+*.exe
+
+# Runtime artifacts fetched from the device
+dipo-carplay-poc/artifacts/
+
+# Local/generated scratch files
+output.pfx
+rebuilt_spadata.dat
+test_spa

@@ -1,0 +1,14 @@
+LIBRARY DiPOAdapter
+
+EXPORTS
+    DiPOAdapterTerminate
+    DiPOAdapterAudioInputStream
+    DiPOAdapterAudioOutputStream
+    DiPOAdapterUIStream
+    EnableNetlog
+    DisableNetlog
+    DiPOOutputLog
+    DiPOVidPlayStatusEvent
+    DiPOVidPlayErrorEvent
+    DiPOAdapterInitialize
+    DiPOAdapter_GetSingleton

@@ -1,0 +1,78 @@
+# Visual Studio 2008 / Windows CE ARMv4I build.
+#
+# Use from a VS2008 x86 command prompt:
+#   nmake /f Makefile.vs2008
+#
+# Output:
+#   build\vs2008\owned-carplay-player.exe
+
+VS_ROOT = C:\Program Files (x86)\Microsoft Visual Studio 9.0
+SDK_ROOT = C:\Program Files (x86)\Windows CE Tools\SDKs\Toradex_CE700
+
+CC = "$(VS_ROOT)\VC\ce\bin\x86_arm\cl.exe"
+LINK = "$(VS_ROOT)\VC\ce\bin\x86_arm\link.exe"
+
+OUTDIR = build\vs2008
+TARGET = $(OUTDIR)\owned-carplay-player.exe
+BACKEND = ..\..\libs\carplay-backend
+
+OBJ = \
+    $(OUTDIR)\main.obj \
+    $(OUTDIR)\app_config.obj \
+    $(OUTDIR)\logger.obj \
+    $(OUTDIR)\carplay_player_app.obj \
+    $(OUTDIR)\carplay_backend.obj \
+    $(OUTDIR)\hardware_h264_graph.obj \
+    $(OUTDIR)\nvideo_plane_control.obj
+
+DEFINES = /DARM /D_ARM_ /DARMV4I /DUNDER_CE=0x700 /D_WIN32_WCE=0x700 \
+          /DWINCE /DWIN32 /D_WINDOWS /DUNICODE /D_UNICODE \
+          /D_CRT_SECURE_NO_WARNINGS /D_CRT_SECURE_NO_DEPRECATE \
+          /DSPA_ENABLE_GRAPH_MEDIA_CONTROL=0 \
+          /DSPA_ENABLE_DIRECT_RENDERER_CONNECT=1
+INCLUDES = /Isrc \
+           /I$(BACKEND)\include \
+           /I$(BACKEND)\src \
+           /I"$(SDK_ROOT)\Include\Armv4i" \
+           /I"$(VS_ROOT)\VC\ce7\include" \
+           /I"$(VS_ROOT)\VC\ce\include"
+CFLAGS = /nologo /TC /W4 /wd4054 /wd4055 /wd4100 /wd4115 /wd4127 /wd4201 /wd4214 /wd4702 \
+         /O1 /GS- /Gy /QRarch4T /QRthumb /QRinterwork-return $(DEFINES) $(INCLUDES)
+LIBPATHS = /LIBPATH:"$(SDK_ROOT)\Lib\ARMv4I" \
+           /LIBPATH:"$(VS_ROOT)\VC\ce7\lib\armv4i" \
+           /LIBPATH:"$(VS_ROOT)\VC\ce\lib\armv4i"
+LDFLAGS = /nologo /MACHINE:THUMB /SUBSYSTEM:WINDOWSCE,7.00 /NODEFAULTLIB \
+          /ENTRY:mainACRTStartup /OPT:REF /OPT:ICF $(LIBPATHS)
+LIBS = coredll.lib corelibc.lib altcecrt.lib ole32.lib
+
+all: $(TARGET)
+
+$(OUTDIR):
+	if not exist "$(OUTDIR)" mkdir "$(OUTDIR)"
+
+$(OUTDIR)\main.obj: src\main.c src\app_config.h src\carplay_player_app.h src\logger.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c src\main.c /Fo$(OUTDIR)\main.obj
+
+$(OUTDIR)\app_config.obj: src\app_config.c src\app_config.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c src\app_config.c /Fo$(OUTDIR)\app_config.obj
+
+$(OUTDIR)\logger.obj: src\logger.c src\logger.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c src\logger.c /Fo$(OUTDIR)\logger.obj
+
+$(OUTDIR)\carplay_player_app.obj: src\carplay_player_app.c src\carplay_player_app.h src\app_config.h src\logger.h $(BACKEND)\include\carplay_backend.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c src\carplay_player_app.c /Fo$(OUTDIR)\carplay_player_app.obj
+
+$(OUTDIR)\carplay_backend.obj: $(BACKEND)\src\carplay_backend.c $(BACKEND)\include\carplay_backend.h $(BACKEND)\src\hardware_h264_graph.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c $(BACKEND)\src\carplay_backend.c /Fo$(OUTDIR)\carplay_backend.obj
+
+$(OUTDIR)\hardware_h264_graph.obj: $(BACKEND)\src\hardware_h264_graph.c $(BACKEND)\src\hardware_h264_graph.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c $(BACKEND)\src\hardware_h264_graph.c /Fo$(OUTDIR)\hardware_h264_graph.obj
+
+$(OUTDIR)\nvideo_plane_control.obj: $(BACKEND)\src\nvideo_plane_control.c $(BACKEND)\src\nvideo_plane_control.h $(OUTDIR)
+	$(CC) $(CFLAGS) /c $(BACKEND)\src\nvideo_plane_control.c /Fo$(OUTDIR)\nvideo_plane_control.obj
+
+$(TARGET): $(OBJ)
+	$(LINK) $(LDFLAGS) /OUT:$(TARGET) $(OBJ) $(LIBS)
+
+clean:
+	if exist "$(OUTDIR)" rmdir /s /q "$(OUTDIR)"

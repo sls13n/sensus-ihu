@@ -1,0 +1,44 @@
+"""Compile the actual production slide/parser functions with a simulated CE backend.
+
+Usage: python tests/run_slide_host_tests.py
+Requires the installed VS2008 desktop C compiler; no device or touch injection.
+"""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+source = (root / "src/ce_oem_touch.c").read_text()
+
+
+def section(start, end):
+    return source[source.index(start):source.index(end)]
+
+
+vs = Path(os.environ.get("VS_ROOT", r"C:\Program Files (x86)\Microsoft Visual Studio 9.0"))
+with tempfile.TemporaryDirectory(prefix="ce-slide-tests-") as directory:
+    output = Path(directory)
+    (output / "queue_type.h").write_text(section("typedef struct TouchQueue", "static void cleanup_log"))
+    functions = section("static int submit_release", "static int verify_native_record_abi")
+    functions += section("static void contact_position", "static int uint_arg")
+    functions += source[source.index("static int uint_arg"):].replace("int main(", "static int cli_main(", 1)
+    (output / "under_test.h").write_text(functions)
+    (output / "tests.c").write_text((root / "tests/slide_host_tests.c").read_text())
+    build = output / "build.cmd"
+    build.write_text(
+        '@echo off\n'
+        f'call "{vs / "Common7/Tools/vsvars32.bat"}"\n'
+        'if errorlevel 1 exit /b 1\n'
+        'cl /nologo /TC /W4 /WX /O1 /D_CRT_SECURE_NO_WARNINGS tests.c /Fetests.exe\n'
+        'if errorlevel 1 exit /b 1\n'
+        'tests.exe\n'
+        'exit /b %errorlevel%\n'
+    )
+    result = subprocess.run(["cmd", "/c", str(build)], cwd=output,
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        print(result.stdout)
+    else:
+        print(next(line for line in result.stdout.splitlines() if line.startswith("SLIDE_HOST_TESTS")))
+    raise SystemExit(result.returncode)

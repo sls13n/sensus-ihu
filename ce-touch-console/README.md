@@ -1,0 +1,71 @@
+# CE Touch Console
+
+Windows Embedded Compact 7 ARM console utility for tapping and sliding on the Sensus IHU touchscreen through the native HMI touch queue.
+
+Requires the running `HMIManager.exe` and the tested 768 x 1024 OEM firmware interface. The tool rejects incompatible firmware and does not require installing a driver.
+
+## Build
+
+Requirements:
+
+- Visual Studio 2008 with the Windows CE ARM compiler.
+- Toradex CE 7.0 SDK (`Toradex_CE700`).
+
+From the `ce-touch-console` directory, run:
+
+```bat
+build-oem.cmd
+```
+
+From PowerShell:
+
+```powershell
+.\build-oem.cmd
+```
+
+The script initializes the compiler environment automatically. Default paths:
+
+```text
+VS_ROOT=C:\Program Files (x86)\Microsoft Visual Studio 9.0
+SDK_ROOT=C:\Program Files (x86)\Windows CE Tools\SDKs\Toradex_CE700
+```
+
+Set `VS_ROOT` and `SDK_ROOT` before building if installed elsewhere. Output: `build\ce-oem-touch.exe`.
+
+## Usage
+
+Copy `build\ce-oem-touch.exe` to the device, for example `\HDD8\ce-touch\`, and run it from the device console or telnet session.
+
+```text
+ce-oem-touch.exe tap X Y [hold_ms] [--dry-run]
+ce-oem-touch.exe tap-center [hold_ms] [--dry-run]
+ce-oem-touch.exe slide X1 Y1 X2 Y2 [duration_ms] [--hold-before MS] [--hold-after MS] [--dry-run]
+```
+
+Coordinates are native screen pixels: X = 0-767, Y = 0-1023. `tap-center` uses `(383,511)`.
+
+| Argument | Default | Range |
+| --- | --- | --- |
+| Tap `hold_ms` | 120 ms | 1-10000 ms |
+| Slide `duration_ms` | 500 ms | 1-10000 ms |
+| `--hold-before MS` | 0 ms | 0-10000 ms |
+| `--hold-after MS` | 0 ms | 0-10000 ms |
+
+A slide presses at the starting point, optionally holds there, moves in a straight line over `duration_ms`, optionally holds at the endpoint, then releases. The contact stays down throughout. Both hold options are optional and independent; their durations are added to the movement duration. Actual timing follows device scheduling.
+
+Examples:
+
+```text
+ce-oem-touch.exe tap-center
+ce-oem-touch.exe tap 384 1010 1
+ce-oem-touch.exe tap 384 511 1000
+ce-oem-touch.exe slide 384 900 384 300 600
+ce-oem-touch.exe slide 384 900 384 300 600 --hold-before 1000 --hold-after 200
+ce-oem-touch.exe slide 384 900 384 300 --dry-run
+```
+
+`--dry-run` prints the target and planned timing without injecting touches. Put it last for taps; slide options may appear in any order after the coordinates and optional duration. Run one command at a time and wait for completion.
+
+Results are printed to the console and the device debug output. `END_CONSUMED` means the HMI receiver drained the submitted touch records; the visible response depends on the current UI.
+
+Exit codes: `0` completed, `2` invalid arguments, `3` unavailable or incompatible native interface, `4` injection or queue-consumption failure.

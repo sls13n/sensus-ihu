@@ -302,6 +302,7 @@ static int native_slide(DWORD x1,DWORD y1,DWORD x2,DWORD y2,DWORD duration,
     cleanup_start=GetTickCount();close_queue(&q);
     cleanup_log(L"CLEANUP_DONE",GetTickCount()-cleanup_start);return ok?0:4;
 }
+#include "ce_oem_button.h"
 static int uint_arg(const char *s,DWORD max,DWORD *out) {
     DWORD n=0;const char *p;
     if(!s||!*s)return 0;
@@ -313,6 +314,12 @@ static int uint_arg(const char *s,DWORD max,DWORD *out) {
     *out=n;return 1;
 }
 int main(int argc,char **argv) {
+    if(argc>=2&&!strcmp(argv[1],"button")) {
+        DWORD hold=200;
+        int dry=!strcmp(argv[argc-1],"--dry-run"),n=argc-dry;
+        if(n==2||(n==3&&uint_arg(argv[2],10000,&hold)&&hold>=1))
+            return native_button(hold,dry);
+    }
     if(argc>=2&&!strcmp(argv[1],"tap-center")) {
         DWORD hold=120;
         int dry=!strcmp(argv[argc-1],"--dry-run"),n=argc-dry;
@@ -346,10 +353,12 @@ int main(int argc,char **argv) {
         }
         if(valid)return native_slide(x1,y1,x2,y2,duration,before,after,dry);
     }
-    puts("ce-oem-touch.exe tap-center [hold_ms] [--dry-run]\n"
+    puts("ce-oem-touch.exe button [hold_ms] [--dry-run]\n"
+         "ce-oem-touch.exe tap-center [hold_ms] [--dry-run]\n"
          "ce-oem-touch.exe tap X Y [hold_ms] [--dry-run]\n"
          "ce-oem-touch.exe slide X1 Y1 X2 Y2 [duration_ms] [--hold-before MS] [--hold-after MS] [--dry-run]\n"
          "Native screen coordinates: width 768, height 1024.\n"
+         "Button hold: 1..10000 ms; default 200 ms.\n"
          "Tap hold: 1..10000 ms; default 120 ms.\n"
          "Slide duration: 1..10000 ms; default 500 ms. Optional holds: 0..10000 ms; default 0 ms.");return 2;
 }

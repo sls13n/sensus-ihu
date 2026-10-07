@@ -84,6 +84,11 @@ static int submit_one(TouchQueue *q,DWORD *frame) {
 static int native_tap(const char *position,DWORD x,DWORD y,DWORD hold,int dry) {
     (void)position;(void)x;(void)y;(void)hold;(void)dry;return 0;
 }
+static DWORD button_hold;
+static int button_dry,button_calls;
+static int native_button(DWORD hold,int dry) {
+    button_hold=hold;button_dry=dry;button_calls++;return 0;
+}
 #include "under_test.h"
 
 static void reset(DWORD tick) {
@@ -235,6 +240,20 @@ int main(void) {
     }
     CHECK(uint_arg("0",10000,&number)&&number==0);
     CHECK(uint_arg("10000",10000,&number)&&number==10000);
+    button_calls=0;
+    CHECK(run_cli("tool button")==0&&button_hold==200&&!button_dry);
+    CHECK(run_cli("tool button 1")==0&&button_hold==1&&!button_dry);
+    CHECK(run_cli("tool button 10000 --dry-run")==0&&button_hold==10000&&button_dry);
+    CHECK(run_cli("tool button --dry-run")==0&&button_hold==200&&button_dry);
+    CHECK(run_cli("tool button 0")==2);
+    CHECK(run_cli("tool button -1")==2);
+    CHECK(run_cli("tool button 10001")==2);
+    CHECK(run_cli("tool button 99999999999999999999")==2);
+    CHECK(run_cli("tool button 1 2")==2);
+    CHECK(run_cli("tool button --dry-run 1")==2);
+    CHECK(run_cli("tool button --unknown")==2);
+    CHECK(run_cli("tool button --dry-run --dry-run")==2);
+    CHECK(button_calls==4);
     printf("SLIDE_HOST_TESTS checks=%d failures=%d\n",checks,failures);
     return failures?1:0;
 }

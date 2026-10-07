@@ -9,15 +9,21 @@ typedef long LONG;
 typedef void *HANDLE;
 #define WAIT_OBJECT_0 0
 #define WAIT_ABANDONED 128
+#define INVALID_HANDLE_VALUE ((HANDLE)-1)
+#define TH32CS_SNAPTHREAD 4
+#define TH32CS_SNAPNOHEAPS 0x40000000
+typedef struct THREADENTRY32 { DWORD dwSize,th32ThreadID,th32OwnerProcessID; } THREADENTRY32;
 #include "queue_type.h"
 
 typedef struct Sample {
-    DWORD tick,count,id,active,x,y,raw_x,raw_y;
+    DWORD tick,count,id,active,x,y,raw_x,raw_y,receiver;
 } Sample;
 static Sample samples[3200];
-static DWORD storage[6+30*119],clock_tick,initial_tick,fail_at;
+static DWORD storage[6+30*119],peer_storage[6+30*119],clock_tick,initial_tick,fail_at;
 static DWORD begin_tick,move_begin_tick,move_end_tick,release_tick;
 static int sample_count,submit_calls,find_calls,close_calls,physical_contact,abi_ok;
+static int dual_receiver,receiver_count,thread_index,snapshot_ok,invalid_receiver;
+static int peer_contact,peer_busy;
 static int failures,checks;
 
 static void check(int condition,int line,const char *expression) {
@@ -31,13 +37,32 @@ static DWORD WaitForSingleObject(HANDLE handle,DWORD timeout) {
     (void)handle;(void)timeout;return WAIT_OBJECT_0;
 }
 static int ReleaseMutex(HANDLE handle) { (void)handle;return 1; }
-static int find_queue(TouchQueue *q) {
-    find_calls++;q->base=storage;q->width=768;q->height=1024;
-    storage[5]=1;storage[6+29*119+15]=physical_contact?1:0;return 1;
+static HANDLE CreateToolhelp32Snapshot(DWORD flags,DWORD pid) {
+    CHECK(flags==(TH32CS_SNAPTHREAD|TH32CS_SNAPNOHEAPS)&&pid==0);
+    find_calls++;return snapshot_ok?(HANDLE)1:INVALID_HANDLE_VALUE;
 }
-static int verify_native_record_abi(TouchQueue *q) { (void)q;return abi_ok; }
+static int Thread32First(HANDLE snapshot,THREADENTRY32 *t) {
+    (void)snapshot;thread_index=0;
+    if(!receiver_count)return 0;
+    t->th32ThreadID=1;t->th32OwnerProcessID=101;return 1;
+}
+static int Thread32Next(HANDLE snapshot,THREADENTRY32 *t) {
+    (void)snapshot;
+    if(++thread_index>=receiver_count+dual_receiver)return 0;
+    t->th32ThreadID=(DWORD)thread_index+1;t->th32OwnerProcessID=(DWORD)thread_index+101;return 1;
+}
+static int CloseToolhelp32Snapshot(HANDLE snapshot) { (void)snapshot;return 1; }
+static int open_queue(DWORD tid,DWORD owner,TouchQueue *q) {
+    memset(q,0,sizeof(*q));q->base=tid==1?storage:peer_storage;
+    q->width=768;q->height=1024;q->tid=tid;q->owner=owner;
+    q->base[5]=(tid!=1&&peer_busy)?0:1;
+    q->base[6+29*119+15]=(tid==1?physical_contact:peer_contact)?1:0;
+    return 1;
+}
+static int verify_native_record_abi(TouchQueue *q) { return abi_ok&&(int)q->tid!=invalid_receiver; }
 static void close_queue(TouchQueue *q) { close_calls++;memset(q,0,sizeof(*q)); }
 static void cleanup_log(const wchar_t *stage,DWORD elapsed) { (void)stage;(void)elapsed; }
+static void announce_receivers(TouchQueue *q) { (void)q; }
 static void trace(const wchar_t *stage,TouchQueue *q,DWORD x,DWORD y,DWORD active) {
     (void)q;(void)x;(void)y;(void)active;
     if(!wcscmp(stage,L"SLIDE_BEGIN"))begin_tick=clock_tick;
@@ -45,13 +70,14 @@ static void trace(const wchar_t *stage,TouchQueue *q,DWORD x,DWORD y,DWORD activ
     if(!wcscmp(stage,L"MOVE_END"))move_end_tick=clock_tick;
     if(!wcscmp(stage,L"RELEASE"))release_tick=clock_tick;
 }
-static int submit_frame(TouchQueue *q,DWORD *frame) {
+static int submit_one(TouchQueue *q,DWORD *frame) {
     Sample *s;
-    (void)q;submit_calls++;
+    submit_calls++;
     if(sample_count>=3200){CHECK(0);return 0;}
     s=samples+sample_count++;
     s->tick=frame[16];s->count=frame[15];s->id=frame[20];s->active=frame[21];
     s->x=frame[22];s->y=frame[23];s->raw_x=frame[24];s->raw_y=frame[25];
+    s->receiver=q->tid;
     /* Simulate a queued frame whose subsequent event signal fails once. */
     return (DWORD)submit_calls!=fail_at;
 }
@@ -61,9 +87,10 @@ static int native_tap(const char *position,DWORD x,DWORD y,DWORD hold,int dry) {
 #include "under_test.h"
 
 static void reset(DWORD tick) {
-    memset(samples,0,sizeof(samples));memset(storage,0,sizeof(storage));
+    memset(samples,0,sizeof(samples));memset(storage,0,sizeof(storage));memset(peer_storage,0,sizeof(peer_storage));
     clock_tick=initial_tick=tick;fail_at=0;sample_count=submit_calls=find_calls=close_calls=0;
     physical_contact=0;abi_ok=1;begin_tick=move_begin_tick=move_end_tick=release_tick=0;
+    dual_receiver=0;receiver_count=1;snapshot_ok=1;invalid_receiver=peer_contact=peer_busy=0;
 }
 static void check_contact_path(DWORD x1,DWORD y1,DWORD x2,DWORD y2) {
     int i;Sample *s,*prev;
@@ -102,6 +129,24 @@ static int run_cli(const char *text) {
     while(p&&argc<32){argv[argc++]=p;p=strtok(NULL," ");}
     return cli_main(argc,argv);
 }
+static void check_broadcast(void) {
+    Sample *previous=NULL,*release=NULL,*empty=NULL;int i;DWORD receiver;
+    for(receiver=1;receiver<=2;receiver++) {
+        previous=release=empty=NULL;
+        for(i=0;i<sample_count;i++)if(samples[i].receiver==receiver) {
+            Sample *s=samples+i;
+            if(s->count==0){empty=s;continue;}
+            CHECK(s->id==1&&s->x==384&&s->raw_x==s->x&&s->raw_y==s->y);
+            if(!s->active){release=s;continue;}
+            CHECK(!release&&!empty);
+            if(previous)CHECK(s->y<=previous->y);
+            else CHECK(s->y==900);
+            previous=s;
+        }
+        CHECK(previous&&release&&empty);
+        CHECK(release->y==previous->y&&empty->id==0xffffffffUL);
+    }
+}
 int main(void) {
     int i;DWORD number;
     static const char *invalid[]={
@@ -123,6 +168,19 @@ int main(void) {
         "tool slide 384 900 384 300 600 1000"
     };
     CHECK(sizeof(DWORD)==4&&sizeof(LONG)==4);
+    {
+        DWORD width=0,height=0,*last;
+        reset(100);storage[0]=0x37dc;storage[2]=30;storage[5]=1;
+        CHECK(queue_geometry(storage,&width,&height)==2&&width==768&&height==1024);
+        storage[6]=1;CHECK(queue_geometry(storage,&width,&height)==0);storage[6]=0;
+        storage[3]=storage[4]=1;CHECK(queue_geometry(storage,&width,&height)==0);
+        storage[3]=storage[4]=0;storage[5]=0;CHECK(queue_geometry(storage,&width,&height)==0);
+        storage[5]=1;storage[2]=29;CHECK(queue_geometry(storage,&width,&height)==0);storage[2]=30;
+        last=storage+6+29*119;init_record(last);last[17]=768;last[18]=1024;
+        CHECK(queue_geometry(storage,&width,&height)==1&&width==768&&height==1024);
+        last[18]=768;CHECK(queue_geometry(storage,&width,&height)==0);last[18]=1024;
+        last[19]=0;CHECK(queue_geometry(storage,&width,&height)==0);
+    }
     check_slide(384,900,384,300,600,1000,200,100);
     check_slide(0,0,767,1023,10000,0,0,100);
     check_slide(767,1023,0,0,500,0,0,100);
@@ -152,6 +210,26 @@ int main(void) {
     CHECK(release_tick-begin_tick==620);
     reset(100);CHECK(run_cli("tool slide 0 0 767 1023 10000 --hold-after 10000 --dry-run --hold-before 10000")==0);
     CHECK(sample_count==0&&find_calls==1&&close_calls==1&&clock_tick==100);
+    reset(100);dual_receiver=1;
+    CHECK(native_slide(384,900,384,300,600,1000,200,0)==0);check_broadcast();
+    CHECK(release_tick-begin_tick==1800&&close_calls==1);
+    reset(100);dual_receiver=1;fail_at=6;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==4);check_broadcast();
+    CHECK(close_calls==1);
+    reset(100);dual_receiver=1;peer_contact=1;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==4&&sample_count==0);
+    reset(100);dual_receiver=1;peer_busy=1;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==4&&sample_count==0);
+    reset(100);receiver_count=0;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==3&&sample_count==0);
+    reset(100);snapshot_ok=0;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==3&&sample_count==0);
+    reset(100);receiver_count=MAX_TOUCH_RECEIVERS+1;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==3&&sample_count==0);
+    CHECK(close_calls==MAX_TOUCH_RECEIVERS+1);
+    reset(100);dual_receiver=1;invalid_receiver=1;
+    CHECK(native_slide(384,900,384,300,600,0,0,0)==0);
+    CHECK(samples[0].receiver==2&&close_calls==2);
     for(i=0;i<(int)(sizeof(invalid)/sizeof(invalid[0]));i++) {
         reset(100);CHECK(run_cli(invalid[i])==2);CHECK(find_calls==0&&sample_count==0);
     }

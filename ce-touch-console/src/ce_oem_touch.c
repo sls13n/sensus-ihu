@@ -11,8 +11,11 @@ static const wchar_t *leaf(const wchar_t *p) {
 }
 typedef struct TouchQueue {
     HANDLE map,mutex,event;
-    DWORD *base,tid,owner,width,height;
+    DWORD *base,tid,owner,width,height,fresh;
+    struct TouchQueue *next;
 } TouchQueue;
+#define MAX_TOUCH_RECEIVERS 8
+static int verify_native_record_abi(TouchQueue *q);
 /* Fixed layout of the verified live OEM record, containing no owning pointers. */
 static void init_record(DWORD *frame) {
     DWORD i;
@@ -24,20 +27,36 @@ static void init_record(DWORD *frame) {
         frame[20+i*10]=0xffffffffUL;
     }
 }
+/* A new queue contains zeroed storage until the first hardware touch. */
+static int queue_geometry(const DWORD *base,DWORD *width,DWORD *height) {
+    const DWORD *last;DWORD i;
+    if(base[0]!=0x37dc||base[2]!=30||base[3]>=30||base[4]>=30||base[5]>1)return 0;
+    last=base+6+((base[4]+29)%30)*119;
+    if(last[0]==0x426fd3d4&&last[1]==0x426fd3bc&&last[19]==0x426fd3c4&&
+       last[17]==768&&last[18]==1024) {
+        *width=last[17];*height=last[18];return 1;
+    }
+    if(base[3]||base[4]||base[5]!=1)return 0;
+    for(i=6;i<6+30*119;i++)if(base[i])return 0;
+    *width=768;*height=1024;return 2;
+}
 static void cleanup_log(const wchar_t *stage,DWORD elapsed) {
     wchar_t line[160];char text[160];
     wsprintf(line,L"[CE_OEM_TOUCH] %s tick=%lu elapsed_ms=%lu",stage,GetTickCount(),elapsed);
     OutputDebugString(line);WideCharToMultiByte(CP_ACP,0,line,-1,text,sizeof(text),NULL,NULL);puts(text);
 }
 static void close_queue(TouchQueue *q) {
-    if(q->base)UnmapViewOfFile(q->base);
-    if(q->event)CloseHandle(q->event);
-    if(q->mutex)CloseHandle(q->mutex);
-    if(q->map)CloseHandle(q->map);
-    memset(q,0,sizeof(*q));
+    while(q) {
+        TouchQueue *next=q->next;
+        if(q->base)UnmapViewOfFile(q->base);
+        if(q->event)CloseHandle(q->event);
+        if(q->mutex)CloseHandle(q->mutex);
+        if(q->map)CloseHandle(q->map);
+        memset(q,0,sizeof(*q));q=next;
+    }
 }
 static int open_queue(DWORD tid,DWORD owner,TouchQueue *q) {
-    wchar_t name[64];DWORD err,wait;DWORD *last;
+    wchar_t name[64];DWORD err,wait;int geometry;
     memset(q,0,sizeof(*q));q->tid=tid;q->owner=owner;
     wsprintf(name,L"TPDataSharedMem%lu",tid);SetLastError(0);
     q->map=CreateFileMapping(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,256,name);err=GetLastError();
@@ -52,46 +71,61 @@ static int open_queue(DWORD tid,DWORD owner,TouchQueue *q) {
     if(!q->event||err!=ERROR_ALREADY_EXISTS)goto fail;
     wait=WaitForSingleObject(q->mutex,100);
     if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(q->mutex);goto fail;}
-    if(q->base[0]!=0x37dc||q->base[2]!=30||q->base[3]>=30||q->base[4]>=30||q->base[5]>1) {
-        ReleaseMutex(q->mutex);goto fail;
-    }
-    last=q->base+6+((q->base[4]+29)%30)*119;
-    q->width=last[17];q->height=last[18];
-    if(last[0]!=0x426fd3d4||last[1]!=0x426fd3bc||last[19]!=0x426fd3c4||q->width!=768||q->height!=1024) {
-        ReleaseMutex(q->mutex);goto fail;
-    }
-    ReleaseMutex(q->mutex);return 1;
+    geometry=queue_geometry(q->base,&q->width,&q->height);
+    ReleaseMutex(q->mutex);
+    if(!geometry)goto fail;
+    q->fresh=geometry==2;
+    /* Fresh storage has no record fingerprint; verify the receiver's ROM ABI instead. */
+    if(q->fresh&&!verify_native_record_abi(q))goto fail;
+    return 1;
 fail:
     close_queue(q);return 0;
 }
-static int find_queue(TouchQueue *q) {
-    HANDLE s;PROCESSENTRY32 p;THREADENTRY32 t;DWORD owner=0;int count=0;TouchQueue candidate;
-    s=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS|TH32CS_SNAPNOHEAPS,0);
-    if(s==INVALID_HANDLE_VALUE)return 0;
-    memset(&p,0,sizeof(p));p.dwSize=sizeof(p);
-    if(Process32First(s,&p))do {
-        if(!_wcsicmp(leaf(p.szExeFile),L"HMIManager.exe")){owner=p.th32ProcessID;count++;}
-    }while(Process32Next(s,&p));
-    CloseToolhelp32Snapshot(s);
-    if(count!=1)return 0;
-    count=0;s=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD|TH32CS_SNAPNOHEAPS,0);
+static int find_receivers(TouchQueue *q) {
+    HANDLE s;THREADENTRY32 t;
+    int count=0,overflow=0,i;TouchQueue candidate;
+    static TouchQueue peers[MAX_TOUCH_RECEIVERS-1];
+    memset(peers,0,sizeof(peers));
+    s=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD|TH32CS_SNAPNOHEAPS,0);
     if(s==INVALID_HANDLE_VALUE)return 0;
     memset(&t,0,sizeof(t));t.dwSize=sizeof(t);
     if(Thread32First(s,&t))do {
-        if(t.th32OwnerProcessID==owner&&open_queue(t.th32ThreadID,owner,&candidate)) {
-            count++;
-            if(count==1)*q=candidate;else close_queue(&candidate);
+        /* Physical input is delivered to every registered receiver, including projection. */
+        if(open_queue(t.th32ThreadID,t.th32OwnerProcessID,&candidate)) {
+            if(!verify_native_record_abi(&candidate)){close_queue(&candidate);continue;}
+            if(!count){*q=candidate;count++;}
+            else if(count<MAX_TOUCH_RECEIVERS)peers[count++-1]=candidate;
+            else {overflow=1;close_queue(&candidate);}
         }
     }while(Thread32Next(s,&t));
     CloseToolhelp32Snapshot(s);
-    if(count!=1){if(count)close_queue(q);return 0;}return 1;
+    if(!count||overflow) {
+        if(count)close_queue(q);
+        for(i=0;i<count-1;i++)close_queue(peers+i);
+        if(overflow)puts("ERROR too many native touch receivers");
+        return 0;
+    }
+    for(i=0;i<count-1;i++)peers[i].next=i+1<count-1?peers+i+1:NULL;
+    q->next=count>1?peers:NULL;return 1;
+}
+static void announce_receivers(TouchQueue *q) {
+    DWORD count=0;
+    for(;q;q=q->next) {
+        count++;
+        printf("NATIVE_RECEIVER owner=%08lx tid=%08lx width=%lu height=%lu fresh=%lu\n",
+               q->owner,q->tid,q->width,q->height,q->fresh);
+        if(q->fresh)puts("NATIVE_BOOTSTRAP virgin_queue=1 firmware_verified=1 geometry=768x1024");
+    }
+    printf("NATIVE_RECEIVERS count=%lu\n",count);
 }
 static void trace(const wchar_t *stage,TouchQueue *q,DWORD x,DWORD y,DWORD active) {
     wchar_t msg[192];char text[192];
-    wsprintf(msg,L"[CE_OEM_TOUCH] %s tick=%lu owner=%08lx tid=%08lx x=%lu y=%lu active=%lu",stage,GetTickCount(),q->owner,q->tid,x,y,active);
-    OutputDebugString(msg);WideCharToMultiByte(CP_ACP,0,msg,-1,text,sizeof(text),NULL,NULL);puts(text);
+    for(;q;q=q->next) {
+        wsprintf(msg,L"[CE_OEM_TOUCH] %s tick=%lu owner=%08lx tid=%08lx x=%lu y=%lu active=%lu",stage,GetTickCount(),q->owner,q->tid,x,y,active);
+        OutputDebugString(msg);WideCharToMultiByte(CP_ACP,0,msg,-1,text,sizeof(text),NULL,NULL);puts(text);
+    }
 }
-static int submit_frame(TouchQueue *q,DWORD *frame) {
+static int submit_one(TouchQueue *q,DWORD *frame) {
     DWORD w,wait=WaitForSingleObject(q->mutex,100);
     if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(q->mutex);return 0;}
     if(q->base[0]!=0x37dc||q->base[2]!=30||q->base[3]>=30||q->base[4]>=30||q->base[5]>1||
@@ -100,23 +134,50 @@ static int submit_frame(TouchQueue *q,DWORD *frame) {
     q->base[4]=(w+1)%30;q->base[5]=0;
     ReleaseMutex(q->mutex);return SetEvent(q->event)!=0;
 }
+static int submit_frame(TouchQueue *q,DWORD *frame) {
+    int ok=1;
+    for(;q;q=q->next)if(!submit_one(q,frame))ok=0;
+    return ok;
+}
 static int submit_release(TouchQueue *q,DWORD *frame) {
-    DWORD start=GetTickCount();
-    do {
-        frame[16]=GetTickCount()&0xffffUL;
-        if(submit_frame(q,frame))return 1;
-        Sleep(5);
-    }while(GetTickCount()-start<500);
-    return 0;
+    DWORD start=GetTickCount();int ok=1;
+    for(;q;q=q->next) {
+        int submitted=0;
+        do {
+            frame[16]=GetTickCount()&0xffffUL;
+            if(submit_one(q,frame)){submitted=1;break;}
+            Sleep(5);
+        }while(GetTickCount()-start<500);
+        if(!submitted)ok=0;
+    }
+    return ok;
 }
 static int await_empty(TouchQueue *q,DWORD timeout) {
     DWORD start=GetTickCount();
     do {
-        DWORD wait=WaitForSingleObject(q->mutex,100),empty=0;
-        if(wait==WAIT_OBJECT_0){empty=q->base[5]==1&&q->base[3]==q->base[4];ReleaseMutex(q->mutex);}
-        else if(wait==WAIT_ABANDONED){ReleaseMutex(q->mutex);return 0;}
+        TouchQueue *p;int empty=1;
+        for(p=q;p;p=p->next) {
+            DWORD wait=WaitForSingleObject(p->mutex,100);
+            if(wait==WAIT_OBJECT_0) {
+                if(p->base[5]!=1||p->base[3]!=p->base[4])empty=0;
+                ReleaseMutex(p->mutex);
+            }else {
+                if(wait==WAIT_ABANDONED)ReleaseMutex(p->mutex);
+                return 0;
+            }
+        }
         if(empty)return 1;Sleep(5);
     }while(GetTickCount()-start<timeout);return 0;
+}
+static int contacts_idle(TouchQueue *q) {
+    for(;q;q=q->next) {
+        DWORD *last,wait=WaitForSingleObject(q->mutex,100);int idle;
+        if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(q->mutex);return 0;}
+        last=q->base+6+((q->base[4]+29)%30)*119;
+        idle=last[15]==0;ReleaseMutex(q->mutex);
+        if(!idle)return 0;
+    }
+    return 1;
 }
 static int verify_native_record_abi(TouchQueue *q) {
     HANDLE s;MODULEENTRY32 m;BYTE code[64];DWORD i,got=0,fnv=2166136261UL;int found=0;
@@ -136,23 +197,16 @@ static int verify_native_record_abi(TouchQueue *q) {
 }
 static int native_tap(const char *position,DWORD x,DWORD y,DWORD hold,int dry) {
     TouchQueue q;DWORD frame[119],start,cleanup_start;
-    DWORD *last;int ok=1,pressed=0;
+    int ok=1,pressed=0;
     memset(&q,0,sizeof(q));
-    if(!find_queue(&q)){puts("ERROR no unique verified HMIManager touch queue");return 3;}
+    if(!find_receivers(&q)){puts("ERROR no verified native touch receivers available");return 3;}
+    announce_receivers(&q);
     if(!strcmp(position,"center")){x=(q.width-1)/2;y=(q.height-1)/2;}
     printf("NATIVE_TARGET owner=%08lx tid=%08lx width=%lu height=%lu position=%s hold_ms=%lu\n",q.owner,q.tid,q.width,q.height,position,hold);
     if(x>=q.width||y>=q.height){close_queue(&q);puts("ERROR coordinate outside native geometry");return 2;}
     if(dry){printf("NATIVE_PLAN contact=1 x=%lu y=%lu hold_ms=%lu confidence=100 frames_10ms=1 injected=0\n",x,y,hold);close_queue(&q);return 0;}
-    if(!verify_native_record_abi(&q)){puts("ERROR native record ABI unavailable or incompatible");close_queue(&q);return 3;}
     if(!await_empty(&q,500)){puts("ERROR native queue busy");close_queue(&q);return 4;}
-    {
-        DWORD wait=WaitForSingleObject(q.mutex,100);
-        if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(q.mutex);close_queue(&q);return 4;}
-    }
-    last=q.base+6+((q.base[4]+29)%30)*119;
-    ok=last[15]==0;
-    ReleaseMutex(q.mutex);
-    if(!ok){puts("ERROR physical contact still present");close_queue(&q);return 4;}
+    if(!contacts_idle(&q)){puts("ERROR physical contact still present or receiver locked");close_queue(&q);return 4;}
     init_record(frame);
     frame[15]=1;frame[17]=q.width;frame[18]=q.height;
     frame[20]=1;frame[21]=1;frame[22]=x;frame[23]=y;frame[24]=x;frame[25]=y;
@@ -194,9 +248,10 @@ static int hold_contact(TouchQueue *q,DWORD *frame,DWORD duration) {
 static int native_slide(DWORD x1,DWORD y1,DWORD x2,DWORD y2,DWORD duration,
                         DWORD before,DWORD after,int dry) {
     TouchQueue q;DWORD frame[119],start,elapsed,remaining,cleanup_start;
-    DWORD x=x1,y=y1,*last;int ok=1,pressed=0,consumed;
+    DWORD x=x1,y=y1;int ok=1,pressed=0,consumed;
     memset(&q,0,sizeof(q));
-    if(!find_queue(&q)){puts("ERROR no unique verified HMIManager touch queue");return 3;}
+    if(!find_receivers(&q)){puts("ERROR no verified native touch receivers available");return 3;}
+    announce_receivers(&q);
     printf("NATIVE_TARGET owner=%08lx tid=%08lx width=%lu height=%lu gesture=slide "
            "x1=%lu y1=%lu x2=%lu y2=%lu duration_ms=%lu hold_before_ms=%lu hold_after_ms=%lu\n",
            q.owner,q.tid,q.width,q.height,x1,y1,x2,y2,duration,before,after);
@@ -208,15 +263,8 @@ static int native_slide(DWORD x1,DWORD y1,DWORD x2,DWORD y2,DWORD duration,
                "frame_interval_ms=10 total_ms=%lu injected=0\n",before+duration+after);
         close_queue(&q);return 0;
     }
-    if(!verify_native_record_abi(&q)){puts("ERROR native record ABI unavailable or incompatible");close_queue(&q);return 3;}
     if(!await_empty(&q,500)){puts("ERROR native queue busy");close_queue(&q);return 4;}
-    {
-        DWORD wait=WaitForSingleObject(q.mutex,100);
-        if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(q.mutex);close_queue(&q);return 4;}
-    }
-    last=q.base+6+((q.base[4]+29)%30)*119;
-    ok=last[15]==0;ReleaseMutex(q.mutex);
-    if(!ok){puts("ERROR physical contact still present");close_queue(&q);return 4;}
+    if(!contacts_idle(&q)){puts("ERROR physical contact still present or receiver locked");close_queue(&q);return 4;}
     init_record(frame);
     frame[15]=1;frame[17]=q.width;frame[18]=q.height;
     frame[20]=1;frame[21]=1;contact_position(frame,x,y);
@@ -301,7 +349,7 @@ int main(int argc,char **argv) {
     puts("ce-oem-touch.exe tap-center [hold_ms] [--dry-run]\n"
          "ce-oem-touch.exe tap X Y [hold_ms] [--dry-run]\n"
          "ce-oem-touch.exe slide X1 Y1 X2 Y2 [duration_ms] [--hold-before MS] [--hold-after MS] [--dry-run]\n"
-         "Native HMI coordinates: width 768, height 1024.\n"
+         "Native screen coordinates: width 768, height 1024.\n"
          "Tap hold: 1..10000 ms; default 120 ms.\n"
          "Slide duration: 1..10000 ms; default 500 ms. Optional holds: 0..10000 ms; default 0 ms.");return 2;
 }

@@ -13,14 +13,18 @@ source = (root / "src/ce_oem_touch.c").read_text()
 
 
 def section(start, end):
-    return source[source.index(start):source.index(end)]
+    begin = source.index(start)
+    return source[begin:source.index(end, begin)]
 
 
 vs = Path(os.environ.get("VS_ROOT", r"C:\Program Files (x86)\Microsoft Visual Studio 9.0"))
 with tempfile.TemporaryDirectory(prefix="ce-slide-tests-") as directory:
     output = Path(directory)
-    (output / "queue_type.h").write_text(section("typedef struct TouchQueue", "static void cleanup_log"))
-    functions = section("static int submit_release", "static int verify_native_record_abi")
+    queue_type = section("typedef struct TouchQueue", "static void cleanup_log")
+    queue_type = queue_type.replace("static int verify_native_record_abi(TouchQueue *q);\n", "")
+    (output / "queue_type.h").write_text(queue_type)
+    functions = section("static int find_receivers", "static void announce_receivers")
+    functions += section("static int submit_frame", "static int verify_native_record_abi")
     functions += section("static void contact_position", "static int uint_arg")
     functions += source[source.index("static int uint_arg"):].replace("int main(", "static int cli_main(", 1)
     (output / "under_test.h").write_text(functions)

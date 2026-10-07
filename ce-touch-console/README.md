@@ -1,8 +1,8 @@
 # CE Touch Console
 
-Windows Embedded Compact 7 ARM console utility for tapping and sliding on the Sensus IHU touchscreen through the native HMI touch queue.
+Windows Embedded Compact 7 ARM console utility for tapping and sliding on the Sensus IHU touchscreen through the native OEM touch queues.
 
-Requires the running `HMIManager.exe` and the tested 768 x 1024 OEM firmware interface. The tool rejects incompatible firmware and does not require installing a driver.
+Requires the tested 768 x 1024 OEM firmware interface and at least one native touch receiver. The tool verifies the firmware interface and sends each gesture to all matching receivers present when the command starts, including projection/video receivers. It works before the first physical touch after boot and does not require installing a driver.
 
 ## Build
 
@@ -66,6 +66,6 @@ ce-oem-touch.exe slide 384 900 384 300 --dry-run
 
 `--dry-run` prints the target and planned timing without injecting touches. Put it last for taps; slide options may appear in any order after the coordinates and optional duration. Run one command at a time and wait for completion.
 
-Results are printed to the console and the device debug output. `END_CONSUMED` means the HMI receiver drained the submitted touch records; the visible response depends on the current UI.
+Results are printed to the console and the device debug output. `NATIVE_RECEIVER` lists each target; `NATIVE_BOOTSTRAP` identifies an untouched queue validated against the firmware. `END_CONSUMED` means all selected receivers drained the submitted touch records; the visible response depends on the current UI. Avoid physical touches while a synthetic gesture is running.
 
 Exit codes: `0` completed, `2` invalid arguments, `3` unavailable or incompatible native interface, `4` injection or queue-consumption failure.

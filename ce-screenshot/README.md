@@ -23,6 +23,3 @@ Copy the executable to `\HDD8\` and run it from the device console or telnet.
 With no argument, the utility saves a timestamped BMP in `\HDD8\`. The optional
 argument accepts a filename or an existing directory. The utility prints the
 saved path and preserves existing files.
-
-The capture code is adapted from `sensus-vnc` commit `26cf059`
-(`tools/capture_once.c`).
